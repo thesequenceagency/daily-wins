@@ -19,8 +19,16 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('save-btn').addEventListener('click', handleSave);
     document.getElementById('auth-btn').addEventListener('click', handleAuthClick);
 
-    // Initialize Google Identity Services
-    initializeGis();
+    // Wait for Google Scripts to load
+    const checkGapi = setInterval(() => {
+        if (typeof google !== 'undefined' && typeof gapi !== 'undefined') {
+            clearInterval(checkGapi);
+            initializeGis();
+            gapi.load('client', () => {
+                console.log('GAPI client loaded');
+            });
+        }
+    }, 100);
 });
 
 function initializeGis() {
