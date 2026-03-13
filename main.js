@@ -20,30 +20,62 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('auth-btn').addEventListener('click', handleAuthClick);
 
     // Wait for Google Scripts to load
+    document.getElementById('auth-status').textContent = 'Loading Google API...';
+    let attempts = 0;
     const checkGapi = setInterval(() => {
-        if (typeof google !== 'undefined' && typeof gapi !== 'undefined') {
+        attempts++;
+        const gapiLoaded = typeof gapi !== 'undefined';
+        const googleLoaded = typeof google !== 'undefined';
+        
+        console.log(`Checking Google APIs (Attempt ${attempts}): gapi=${gapiLoaded}, google=${googleLoaded}`);
+
+        if (gapiLoaded && googleLoaded) {
             clearInterval(checkGapi);
+            console.log('Google APIs detected. Initializing GIS...');
             initializeGis();
             gapi.load('client', () => {
-                console.log('GAPI client loaded');
+                console.log('GAPI client library loaded.');
+                document.getElementById('auth-status').textContent = 'Ready to Sign In';
             });
+        }
+        
+        if (attempts > 100) { // 10 seconds
+            clearInterval(checkGapi);
+            document.getElementById('auth-status').textContent = 'API Load Timeout';
+            console.error('Google APIs failed to load within 10 seconds. Check your internet or script tags.');
         }
     }, 100);
 });
 
 function initializeGis() {
-    tokenClient = google.accounts.oauth2.initTokenClient({
-        client_id: CLIENT_ID,
-        scope: SCOPES,
-        callback: (resp) => {
-            if (resp.error !== undefined) throw (resp);
-            accessToken = resp.access_token;
-            onAuthenticated();
-        },
-    });
+    try {
+        tokenClient = google.accounts.oauth2.initTokenClient({
+            client_id: CLIENT_ID,
+            scope: SCOPES,
+            callback: (resp) => {
+                console.log('Received auth callback:', resp);
+                if (resp.error !== undefined) {
+                    console.error('Auth error:', resp);
+                    throw (resp);
+                }
+                accessToken = resp.access_token;
+                onAuthenticated();
+            },
+        });
+        console.log('GIS TokenClient initialized.');
+    } catch (e) {
+        console.error('Error initializing GIS:', e);
+        document.getElementById('auth-status').textContent = 'OAuth Config Error';
+    }
 }
 
 function handleAuthClick() {
+    console.log('Sign-in button clicked.');
+    if (!tokenClient) {
+        console.error('TokenClient not initialized yet!');
+        alert('Google API is still loading. Please wait a few seconds.');
+        return;
+    }
     tokenClient.requestAccessToken({ prompt: 'consent' });
 }
 
