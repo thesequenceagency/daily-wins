@@ -54,20 +54,21 @@ function initializeGis() {
         tokenClient = google.accounts.oauth2.initTokenClient({
             client_id: CLIENT_ID,
             scope: SCOPES,
-            callback: (resp) => {
+            callback: async (resp) => {
                 console.log('Received auth callback:', resp);
                 if (resp.error !== undefined) {
                     console.error('Auth error:', resp);
-                    throw (resp);
+                    document.getElementById('auth-status').textContent = 'Auth Error: ' + resp.error;
+                    return;
                 }
                 accessToken = resp.access_token;
-                onAuthenticated();
+                await onAuthenticated();
             },
         });
         console.log('GIS TokenClient initialized.');
     } catch (e) {
         console.error('Error initializing GIS:', e);
-        document.getElementById('auth-status').textContent = 'OAuth Config Error';
+        document.getElementById('auth-status').textContent = 'GIS Init Error';
     }
 }
 
@@ -82,24 +83,36 @@ function handleAuthClick() {
 }
 
 async function onAuthenticated() {
-    document.getElementById('auth-btn').textContent = 'Signed In';
-    document.getElementById('auth-btn').disabled = true;
-    document.getElementById('auth-status').textContent = 'Syncing...';
+    const authBtn = document.getElementById('auth-btn');
+    const authStatus = document.getElementById('auth-status');
+    
+    authBtn.textContent = 'Signed In';
+    authBtn.classList.add('signed-in');
+    authBtn.disabled = true;
+    authStatus.textContent = 'Syncing...';
     
     try {
+        // Initialize gapi.client with discovery docs
+        await gapi.client.init({
+            apiKey: '', // Not strictly needed for user data with OAuth2, but good practice if using public data
+            discoveryDocs: [
+                'https://sheets.googleapis.com/$discovery/rest?version=v4',
+                'https://www.googleapis.com/discovery/v1/apis/drive/v3/rest'
+            ],
+        });
+        
         gapi.client.setToken({ access_token: accessToken });
-
-        // Load Sheet API
-        await gapi.client.load('sheets', 'v4');
         
         // Find or Create Sheet
         await findOrCreateSpreadsheet();
         
-        document.getElementById('auth-status').textContent = 'Connected to Sheets';
-        loadEntries(); // Refresh from cloud
+        authStatus.textContent = 'Connected to Sheets';
+        await loadEntries(); // Refresh from cloud
     } catch (err) {
         console.error('Error in onAuthenticated:', err);
-        document.getElementById('auth-status').textContent = 'Sync Error';
+        authStatus.textContent = 'Auth/Sync Error';
+        authBtn.disabled = false;
+        authBtn.textContent = 'Retry Sync';
     }
 }
 
@@ -107,35 +120,74 @@ async function findOrCreateSpreadsheet() {
     const storedId = localStorage.getItem('dailyWinsSheetId');
     if (storedId) {
         spreadsheetId = storedId;
+        console.log('Using stored spreadsheet ID:', spreadsheetId);
         return;
     }
 
-    // Search for existing file named "Daily Wins Widget Data"
-    const response = await fetch('https://www.googleapis.com/drive/v3/files?q=name="Daily Wins Widget Data" and trashed=false', {
-        headers: { 'Authorization': `Bearer ${accessToken}` }
-    });
-    const data = await response.json();
-    
-    if (data.files && data.files.length > 0) {
-        spreadsheetId = data.files[0].id;
-    } else {
-        // Create new
-        const createResp = await gapi.client.sheets.spreadsheets.create({
-            properties: { title: 'Daily Wins Widget Data' }
+    try {
+        // Search for existing file named "Daily Wins Widget Data"
+        console.log('Searching for existing spreadsheet...');
+        const response = await gapi.client.drive.files.list({
+            q: "name = 'Daily Wins Widget Data' and mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false",
+            fields: 'files(id, name)',
+            spaces: 'drive'
         });
-        spreadsheetId = createResp.result.spreadsheetId;
         
-        // Setup headers
-        await gapi.client.sheets.spreadsheets.values.update({
-            spreadsheetId: spreadsheetId,
-            range: 'Sheet1!A1:E1',
-            valueInputOption: 'RAW',
-            resource: {
-                values: [['Date', 'Wins', 'Goals', 'Timestamp', 'JSON']]
-            }
-        });
+        const files = response.result.files;
+        if (files && files.length > 0) {
+            spreadsheetId = files[0].id;
+            console.log('Found existing spreadsheet:', spreadsheetId);
+            
+            // Verify/Update headers to ensure agents can read the structure
+            console.log('Verifying spreadsheet headers...');
+            await gapi.client.sheets.spreadsheets.values.update({
+                spreadsheetId: spreadsheetId,
+                range: 'Sheet1!A1:L1',
+                valueInputOption: 'RAW',
+                resource: {
+                    values: [[
+                        'Date', 'Timestamp', 
+                        'Win 1', 'Win 2', 'Win 3', 
+                        'Goal 1', 'Priority 1', 
+                        'Goal 2', 'Priority 2', 
+                        'Goal 3', 'Priority 3', 
+                        'Full JSON'
+                    ]]
+                }
+            });
+        } else {
+            // Create new
+            console.log('Creating new spreadsheet...');
+            const createResp = await gapi.client.sheets.spreadsheets.create({
+                resource: {
+                    properties: { title: 'Daily Wins Widget Data' }
+                }
+            });
+            spreadsheetId = createResp.result.spreadsheetId;
+            console.log('Created new spreadsheet:', spreadsheetId);
+            
+            // Setup headers for a structured, agent-friendly layout
+            await gapi.client.sheets.spreadsheets.values.update({
+                spreadsheetId: spreadsheetId,
+                range: 'Sheet1!A1:L1',
+                valueInputOption: 'RAW',
+                resource: {
+                    values: [[
+                        'Date', 'Timestamp', 
+                        'Win 1', 'Win 2', 'Win 3', 
+                        'Goal 1', 'Priority 1', 
+                        'Goal 2', 'Priority 2', 
+                        'Goal 3', 'Priority 3', 
+                        'Full JSON'
+                    ]]
+                }
+            });
+        }
+        localStorage.setItem('dailyWinsSheetId', spreadsheetId);
+    } catch (err) {
+        console.error('Error in findOrCreateSpreadsheet:', err);
+        throw err;
     }
-    localStorage.setItem('dailyWinsSheetId', spreadsheetId);
 }
 
 async function handleSave() {
@@ -181,18 +233,28 @@ async function handleSave() {
     // Sync to Sheets (If authenticated)
     if (spreadsheetId) {
         try {
+            // Flatten entry for the structured sheet (12 columns)
+            const row = [
+                entry.date,
+                entry.timestamp,
+                wins[0] || '',
+                wins[1] || '',
+                wins[2] || '',
+                goals[0]?.text || '',
+                goals[0]?.priority || '',
+                goals[1]?.text || '',
+                goals[1]?.priority || '',
+                goals[2]?.text || '',
+                goals[2]?.priority || '',
+                JSON.stringify(entry)
+            ];
+
             await gapi.client.sheets.spreadsheets.values.append({
                 spreadsheetId: spreadsheetId,
                 range: 'Sheet1!A2',
                 valueInputOption: 'RAW',
                 resource: {
-                    values: [[
-                        entry.date,
-                        wins.join(', '),
-                        goals.map(g => `${g.text} (${g.priority})`).join(', '),
-                        entry.timestamp,
-                        JSON.stringify(entry)
-                    ]]
+                    values: [row]
                 }
             });
         } catch (e) {
@@ -238,15 +300,20 @@ async function loadEntries() {
     // If we have a sheet ID, let's try to pull the latest from the cloud to sync
     if (spreadsheetId) {
         try {
+            // Pull from the last column (L) which contains the JSON
             const response = await gapi.client.sheets.spreadsheets.values.get({
                 spreadsheetId: spreadsheetId,
-                range: 'Sheet1!E2:E',
+                range: 'Sheet1!L2:L',
             });
             const values = response.result.values;
             if (values && values.length > 0) {
-                // Map back to entry objects
-                const remoteEntries = values.map(row => JSON.parse(row[0])).reverse();
-                // Naive sync: just use remote if different
+                // Map back to entry objects, filtering out any empty JSON rows
+                const remoteEntries = values
+                    .map(row => row[0] ? JSON.parse(row[0]) : null)
+                    .filter(e => e !== null)
+                    .reverse();
+                
+                // Naive sync: just use remote if different (could be improved with merge logic)
                 entries = remoteEntries;
                 localStorage.setItem('dailyWinsEntries', JSON.stringify(entries));
             }
