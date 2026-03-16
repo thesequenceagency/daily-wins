@@ -33,8 +33,10 @@ document.addEventListener('DOMContentLoaded', () => {
             clearInterval(checkGapi);
             console.log('Google APIs detected. Initializing GIS...');
             initializeGis();
-            gapi.load('client', () => {
+            gapi.load('client', async () => {
                 console.log('GAPI client library loaded.');
+                await gapi.client.init({});
+                console.log('GAPI client initialized.');
                 document.getElementById('auth-status').textContent = 'Ready to Sign In';
             });
         }
@@ -85,9 +87,8 @@ async function onAuthenticated() {
     document.getElementById('auth-status').textContent = 'Syncing...';
     
     try {
-        await gapi.client.init({});
         gapi.client.setToken({ access_token: accessToken });
-        
+
         // Load Sheet API
         await gapi.client.load('sheets', 'v4');
         
